@@ -26,7 +26,7 @@ impl Board {
         self.lock.since = 0.0; match l { L::Text(s) => { self.lock.word = s; self.lock.bad = false; } L::Wake => self.lock_wake(), L::Caps => {} L::Keys => self.pen_next(), L::Go => { if self.lock.busy || self.lock.word.is_empty() { return; } let w = self.lock.word.clone(); self.lock.busy = true; let u = self.host.sys.user.clone(); let tx = self.host.tx.clone(); let demo = self.host.demo; self.host.job(move || { let r = if demo { std::thread::sleep(std::time::Duration::from_millis(300)); if w == "no" { Err("wrong".into()) } else { Ok(true.into()) } } else { crate::host::root("check", serde_json::json!({ "user": u, "word": w })) }; let _ = tx.send((0, 2, r)); crate::wake(); }); } }
     }
     pub fn lock_answer(&mut self, ok: bool) {
-        self.lock.busy = false; self.lock.word.clear(); self.stale = true; if ok { self.usage_opened(); self.lock.on = false; self.lock.tries = 0; self.lock.a.set_with(0.0, Spring::new(0.5, 1.0)); self.lock.pane.show(false); self.refocus(); if self.conf.sound_ui { crate::sound::play("done"); } } else { self.lock.bad = true; self.finger.said.clear(); self.lock.tries += 1; self.lock_no(); }
+        self.lock.busy = false; self.lock.word.clear(); self.stale = true; if ok { self.here(); self.usage_opened(); self.lock.on = false; self.lock.tries = 0; self.lock.a.set_with(0.0, Spring::new(0.5, 1.0)); self.lock.pane.show(false); self.refocus(); if self.conf.sound_ui { crate::sound::play("done"); } } else { self.lock.bad = true; self.finger.said.clear(); self.lock.tries += 1; self.lock_no(); }
     }
     /// Not this one: a shake of the head.
     pub fn lock_no(&mut self) { self.lock.shake.kick(900.0); if self.conf.sound_ui { crate::sound::play("error"); } }

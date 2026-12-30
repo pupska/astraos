@@ -93,6 +93,17 @@ fn listen() {
     while let Ok(k) = d.recv(&mut b) { let t = String::from_utf8_lossy(&b[..k]); let t = t.trim_end_matches(['\n', '\0']); let t = t.strip_prefix('<').and_then(|r| r.split_once('>')).map_or(t, |x| x.1); if f.is_none() || n > 2 << 20 { if n > 2 << 20 { let _ = std::fs::rename(p, format!("{p}.1")); } f = { use std::os::unix::fs::OpenOptionsExt; std::fs::File::options().create(true).append(true).mode(0o640).open(p).ok() }; n = f.as_ref().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len()); } if let Some(f) = &mut f { let l = format!("{t}\n"); n += l.len() as u64; let _ = f.write_all(l.as_bytes()); } }
 }
 
+/// What the kernel says goes to the disk too: after a start that ended badly it is the only one who knows why.
+fn kernel() {
+    let p = "/var/log/astra/kernel.log"; let Ok(mut k) = std::fs::File::open("/dev/kmsg") else { return }; let open = || { use std::os::unix::fs::OpenOptionsExt; std::fs::File::options().create(true).append(true).mode(0o640).open(p).ok() }; let mut f = open(); let mut n = f.as_ref().and_then(|f| f.metadata().ok()).map_or(0, |m| m.len());
+    if let Some(f) = &mut f { let _ = writeln!(f, "\n---- Linux {}, start {}", text("/proc/sys/kernel/osrelease"), text("/proc/sys/kernel/random/boot_id")); } let mut b = [0u8; 8192];
+    // (a line that was overwritten before it was read is EPIPE: the next ones are there)
+    loop { let m = match k.read(&mut b) { Ok(0) => return, Ok(m) => m, Err(e) if matches!(e.raw_os_error(), Some(libc::EPIPE | libc::EINTR | libc::EINVAL)) => continue, Err(_) => return }; let Some(l) = heard(&b[..m]) else { continue }; if n > 2 << 20 { let _ = std::fs::rename(p, format!("{p}.1")); f = open(); n = 0; } if let Some(f) = &mut f { n += l.len() as u64; let _ = f.write_all(l.as_bytes()); } }
+}
+/// "6,339,5140900,-;NET: Registered\n SUBSYSTEM=net" is "[    5.140900] NET: Registered".
+fn heard(b: &[u8]) -> Option<String> { let t = String::from_utf8_lossy(b); let (h, m) = t.split_once(';')?; let mut h = h.split(','); let level = h.next()?.parse::<u32>().ok()? & 7; let us = h.nth(1)?.parse::<u64>().ok()?; let m = m.lines().next()?; if level == 7 || m.is_empty() { return None; } Some(format!("[{:5}.{:06}] {}{m}\n", us / 1_000_000, us % 1_000_000, if level < 4 { "! " } else { "" })) }
+#[cfg(test)] #[test] fn what_the_kernel_says() { assert_eq!(heard(b"6,339,5140900,-;NET: Registered\n SUBSYSTEM=net\n").unwrap(), "[    5.140900] NET: Registered\n"); assert_eq!(heard(b"11,1,12000001,-,caller=T1;ata1: failed; again\n").unwrap(), "[   12.000001] ! ata1: failed; again\n"); assert!(heard(b"7,1,2,-;debug\n").is_none() && heard(b"x").is_none()); }
+
 // ------------------------------------------------------------------ services
 
 #[derive(Clone, Copy, Debug, PartialEq)] enum Is { Waits, Runs, Done, Failed, Off }
@@ -220,7 +231,7 @@ pub fn ask(me: &str, a: &[&str]) -> i32 {
 pub fn run_as_one() {
     let all = unsafe { let mut s: libc::sigset_t = std::mem::zeroed(); libc::sigfillset(&mut s); for n in [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGABRT] { libc::sigdelset(&mut s, n); } libc::sigprocmask(libc::SIG_SETMASK, &s, std::ptr::null_mut()); libc::reboot(libc::RB_DISABLE_CAD); s };
     std::env::set_var("PATH", PATH); std::panic::set_hook(Box::new(|i| say(&format!("a fault in the first program: {i}"))));
-    std::thread::spawn(|| { let _ = std::panic::catch_unwind(preparing); std::thread::spawn(door); std::thread::spawn(listen); services(); let l = text("/run/astra-wants").lines().map(|l| format!("want {l}")).collect::<Vec<_>>(); for l in l { answer(&l, true); } });
+    std::thread::spawn(|| { let _ = std::panic::catch_unwind(preparing); std::thread::spawn(door); std::thread::spawn(listen); if !Path::new("/run/astra-live").exists() { std::thread::spawn(kernel); } services(); let l = text("/run/astra-wants").lines().map(|l| format!("want {l}")).collect::<Vec<_>>(); for l in l { answer(&l, true); } });
     loop { let mut i: libc::siginfo_t = unsafe { std::mem::zeroed() }; let t = libc::timespec { tv_sec: 5, tv_nsec: 0 }; let n = unsafe { libc::sigtimedwait(&all, &mut i, &t) }; match n { libc::SIGINT | libc::SIGTERM => { std::thread::spawn(|| end(End::Again)); } libc::SIGUSR2 | libc::SIGPWR => { std::thread::spawn(|| end(End::Off)); } libc::SIGUSR1 => { std::thread::spawn(|| end(End::Halt)); } _ => {} } reap(); }
 }
 pub fn first() -> ! { loop { let _ = std::panic::catch_unwind(run_as_one); sleep(1000); } }

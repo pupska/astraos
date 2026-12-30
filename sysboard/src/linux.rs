@@ -294,6 +294,8 @@ impl Hands {
     }
     /// Is the lid open, as the switch says now? (What it said while the machine slept does not always arrive.)
     fn open(&self) -> bool { let mut any = false; for (fd, d) in &self.devs { if d.kind != Kind::Keys || !has(&bits(*fd, 5, 8), 0) { continue; } let mut b = [0u8; 8]; if unsafe { libc::ioctl(*fd, ioc(2, b'E', 0x1b, 8) as _, b.as_mut_ptr()) } < 0 { continue; } if b[0] & 1 != 0 { return false; } any = true; } any }
+    /// Does a lid say that it is shut?
+    fn shut(&self) -> bool { !self.open() && self.devs.iter().any(|(fd, d)| d.kind == Kind::Keys && has(&bits(*fd, 5, 8), 0)) }
     fn drop(&mut self, fd: i32) { unsafe { libc::close(fd); } self.devs.remove(&fd); self.names.retain(|n| n.0 != fd); }
     fn lights(&self, caps: bool, num: bool) { for (fd, d) in &self.devs { if d.kind != Kind::Keys { continue; } let mut b = [0u8; 72]; for (i, (c, v)) in [(1u16, caps), (0, num)].iter().enumerate() { let o = i * 24; b[o + 16..o + 18].copy_from_slice(&17u16.to_ne_bytes()); b[o + 18..o + 20].copy_from_slice(&c.to_ne_bytes()); b[o + 20..o + 24].copy_from_slice(&(*v as i32).to_ne_bytes()); } unsafe { libc::write(*fd, b.as_ptr() as _, 72); } } }
 }
@@ -363,7 +365,7 @@ pub fn run() -> i32 {
         // the machine slept
         // (seen by the clock that went on meanwhile, or, where all clocks did, by the kernel's count)
         let ahead = clock(libc::CLOCK_BOOTTIME) - now(); let mut slept = ahead - woke > 1.0; if slept { woke = ahead; } if t - napped > 0.4 || slept { napped = t; let n = crate::host::naps_had(); if n != naps { naps = n; slept |= t - woken > 2.0; } }
-        if slept { crate::log("awake again"); woken = now(); scr.soft = woken + 25.0; mend = Some(woken); probe = true; keys.clear(); rep.stop(); if hands.open() { b.lid(false); } b.woken(); b.link_wake(); b.host.look(); owes = Some((b.lock.on, presses, typed)); moving = true; }
+        if slept { crate::log("awake again"); woken = now(); scr.soft = woken + 25.0; mend = Some(woken); probe = true; keys.clear(); rep.stop(); if hands.open() { b.lid(false); } b.woken(); /* (what the switch says, not what a key made of it) */ b.rest.again |= hands.shut(); b.link_wake(); b.host.look(); owes = Some((b.lock.on, presses, typed)); moving = true; }
         // the card may need a while until it takes pictures again, and NVIDIA's driver forgets the first
         if mend.is_none() && scr.lost && t < scr.soft { mend = Some(t + 0.3); } if mend.is_some_and(|m| t >= m) { mend = if !scr.again() { (t < scr.soft).then_some(t + 0.4) } else if t - woken < 1.0 && std::path::Path::new("/proc/driver/nvidia").exists() { Some(woken + 2.5) } else { None }; b.dirty = true; moving = true; }
         // somebody works at it: it did wake up (astrad/src/sleep.rs)

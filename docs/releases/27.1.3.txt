@@ -1,0 +1,11 @@
+A laptop that something wakes up with its lid shut, such as a mouse or a key under the lid, sleeps again after half a minute. Until now it stayed awake for a quarter of an hour, and for ever when it was plugged in.
+"Low power" works. The service behind it was never started, and nobody said so. The computer remembers the choice.
+The battery is looked after: at 20 and at 10 percent astraOS says so, and at 3 percent it turns the computer off in good order, after a minute in which the charger can be connected.
+When sleep uses much more battery than it should, astraOS says so. /var/log/astra/astrad.log has for every sleep how long it was, what it cost, and how much of it the hardware was in its deepest state.
+While the screen is off the computer looks for networks and devices less often.
+A program that takes away the memory its picture lies in is ended. Until now the whole desktop ended, with everything that was open.
+Terminal no longer crashes when its window was made smaller while a program had all of it, and the last lines stay where they were afterwards.
+Astra Code: a word that was proposed is no longer put into a text that has changed meanwhile, which could end the app.
+What the kernel says is kept in /var/log/astra/kernel.log, so that a computer that stood still can be understood afterwards.
+An update waits when the server is busy for a moment, instead of saying that the version is no longer there.
+A damaged partition table no longer shows parts of impossible sizes.

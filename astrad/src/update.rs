@@ -49,13 +49,15 @@ fn bring(urls: &mut Vec<String>, to: &Path, all: u64, gone: Duration, held: &dyn
     let mut last = (size(to), Instant::now()); if last.0 > all { let _ = std::fs::remove_file(to); last.0 = 0; } let mut wait = 1;
     loop {
         now(size(to)); if size(to) == all { return Ok(()); } if held() { std::thread::sleep(Duration::from_millis(200)); last.1 = Instant::now(); continue; }
-        let spare = urls.len() > 1; let mut c = Command::new("curl").args(["-fsSL", "--connect-timeout", "10", "--speed-time", if spare { "15" } else { "30" }, "--speed-limit", if spare { LAZY } else { "1" }, "-C", "-", "-o"]).arg(to).arg(&urls[0]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("curl: {e}"))?;
+        let spare = urls.len() > 1; let mut c = Command::new("curl").args(["-fsSL", "--connect-timeout", "10", "--speed-time", if spare { "15" } else { "30" }, "--speed-limit", if spare { LAZY } else { "1" }, "-C", "-", "-w", "%{http_code}", "-o"]).arg(to).arg(&urls[0]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("curl: {e}"))?;
         let done = loop { if let Ok(Some(s)) = c.try_wait() { break s.code(); } let n = size(to); if n != last.0 { last = (n, Instant::now()); wait = 1; } now(n); if held() { let _ = c.kill(); let _ = c.wait(); break None; } std::thread::sleep(Duration::from_millis(250)); };
         if held() { continue; } if size(to) == all { continue; }
         if spare && size(to) < all { crate::log(&format!("update: the copy at {} stopped at {} of {all} (curl: {done:?}), the server goes on", urls[0], size(to))); urls.remove(0); continue; }
+        // (what the server says: only that there is no such file is an end; that it has too much to do passes)
+        let none = done == Some(22) && { use std::io::Read; let mut s = String::new(); if let Some(mut o) = c.stdout.take() { let _ = o.read_to_string(&mut s); } matches!(s.trim(), "404" | "410") };
         // (more than there should be, or a server that begins at the front)
         if size(to) > all || matches!(done, Some(33 | 36)) { let _ = std::fs::remove_file(to); }
-        if done == Some(22) || last.1.elapsed() > gone { return Err(if done == Some(22) { "The server does not have this version any more".into() } else { "The update server cannot be reached.".into() }); }
+        if none || last.1.elapsed() > gone { return Err(if none { "The server does not have this version any more".into() } else { "The update server cannot be reached.".into() }); }
         for _ in 0..wait * 5 { if held() { break; } std::thread::sleep(Duration::from_millis(200)); } wait = (wait * 2).min(20);
     }
 }
@@ -139,6 +141,11 @@ mod tests {
     fn file(n: &str) -> PathBuf { let p = std::env::temp_dir().join(format!("astrad-{}-{n}", std::process::id())); let _ = std::fs::remove_file(&p); p }
     #[test] fn goes_on_where_it_was() { let d: Vec<u8> = (0..900_000u32).map(|x| (x * 7 % 251) as u8).collect(); let (p, seen) = server(d.clone(), 2); let f = file("a"); let mut l = vec![]; bring(&mut vec![format!("http://127.0.0.1:{p}/x")], &f, d.len() as u64, GONE, &|| false, &mut |n| l.push(n)).unwrap(); assert!(std::fs::read(&f).unwrap() == d); let s = seen.lock().unwrap().clone(); assert!(s.len() >= 3 && s[0] == 0 && s[1] > 0 && s[2] > s[1], "{s:?}"); assert!(l.windows(2).all(|w| w[1] >= w[0])); let _ = std::fs::remove_file(f); }
     #[test] fn paused() { let d: Vec<u8> = (0..2_000_000u32).map(|x| (x * 13 % 251) as u8).collect(); let (p, seen) = server(d.clone(), 0); let f = file("b"); let h = std::sync::Arc::new(AtomicBool::new(false)); let (h2, f2, n) = (h.clone(), f.clone(), d.len() as u64); let t = std::thread::spawn(move || bring(&mut vec![format!("http://127.0.0.1:{p}/x")], &f2, n, GONE, &|| h2.load(SeqCst), &mut |_| {})); std::thread::sleep(Duration::from_millis(700)); h.store(true, SeqCst); std::thread::sleep(Duration::from_millis(500)); let a = size(&f); std::thread::sleep(Duration::from_millis(700)); assert_eq!(a, size(&f)); assert!(a > 0 && a < n, "{a}"); h.store(false, SeqCst); t.join().unwrap().unwrap(); assert!(std::fs::read(&f).unwrap() == d); assert_eq!(seen.lock().unwrap().len(), 2); let _ = std::fs::remove_file(f); }
+    /// One that has too much to do is asked again; one that does not have it is not.
+    #[test] fn a_server_that_is_busy() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let p = l.local_addr().unwrap().port(); std::thread::spawn(move || for (i, c) in l.incoming().flatten().enumerate() { let mut c = c; let mut b = [0u8; 4096]; let n = c.read(&mut b).unwrap_or(0); let gone = b[..n].starts_with(b"GET /gone"); let (h, t) = if gone { ("404 Not Found", "") } else if i < 2 { ("503 Service Unavailable", "busy") } else { ("200 OK", "whole") }; let _ = write!(c, "HTTP/1.1 {h}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{t}", t.len()); });
+        let f = file("e"); bring(&mut vec![format!("http://127.0.0.1:{p}/x")], &f, 5, GONE, &|| false, &mut |_| {}).unwrap(); assert_eq!(std::fs::read(&f).unwrap(), b"whole"); let _ = std::fs::remove_file(&f); let t = Instant::now(); let e = bring(&mut vec![format!("http://127.0.0.1:{p}/gone")], &f, 5, GONE, &|| false, &mut |_| {}); assert!(e.is_err_and(|e| e.contains("does not have")) && t.elapsed().as_secs() < 5);
+    }
     /// A mirror that breaks off, one that has nothing, and one with something else.
     #[test] fn the_server_goes_on_where_the_mirror_stopped() {
         let d: Vec<u8> = (0..900_000u32).map(|x| (x * 11 % 251) as u8).collect(); let n = d.len() as u64; let (m, s1) = server(d.clone(), 9); let (p, s2) = server(d.clone(), 0); let f = file("d"); let u = |p: u16| format!("http://127.0.0.1:{p}/x");

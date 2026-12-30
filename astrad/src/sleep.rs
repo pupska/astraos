@@ -73,19 +73,28 @@ pub fn word() -> Value { let mut s = load(); if s["word"] != true { return Value
 pub fn seen() { let mut s = load(); if s["asleep"].is_object() { if let Some(w) = s["asleep"]["way"].as_str().map(String::from) { if s["times"].is_object() { s["times"][&w] = 0.into(); } } s["asleep"] = Value::Null; save(&s); } }
 /// How often it slept, and how often it tried to in vain.
 fn count() -> (u64, u64) { let g = |k: &str| text(format!("/sys/power/suspend_stats/{k}")).parse().unwrap_or(0); (g("success"), g("fail")) }
+/// How long the hardware itself was in its deepest state the last time, in seconds; none: it does not say.
+fn deepest() -> Option<f64> { text("/sys/power/suspend_stats/last_hw_sleep").parse::<f64>().ok().map(|n| n / 1e6) }
+/// Hours since the start, those of sleep too.
+fn hours() -> f64 { let mut t: libc::timespec = unsafe { std::mem::zeroed() }; unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut t); } t.tv_sec as f64 / 3600.0 + t.tv_nsec as f64 / 3.6e12 }
+/// What a sleep has cost, for the log.
+fn told(hours: f64, was: Option<f64>, now: Option<f64>, deep: Option<f64>) -> String {
+    let mut s = format!("after {:.0} min", hours * 60.0); if let (Some(a), Some(b)) = (was, now) { s += &format!(", battery {:.0} % -> {:.0} %", a * 100.0, b * 100.0); if a > b && hours > 0.25 { s += &format!(" ({:.1} % an hour)", (a - b) * 100.0 / hours); } }
+    if let Some(d) = deep.filter(|_| hours > 0.0) { s += &format!(", in the deepest state for {:.0} % of it", (d / (hours * 36.0)).min(100.0)); } s
+}
 fn shut() -> bool { fs::read_dir("/proc/acpi/button/lid").into_iter().flatten().flatten().any(|e| text(e.path().join("state")).ends_with("closed")) }
 /// The keyboard of a laptop wakes it, as people expect; not while the lid lies on it.
 fn keys(on: bool) { for e in fs::read_dir("/sys/bus/serio/devices").into_iter().flatten().flatten() { let p = e.path(); if text(p.join("description")).contains("KBD") { let _ = fs::write(p.join("power/wakeup"), if on { "enabled" } else { "disabled" }); } } }
 pub fn go() -> Result<Value, String> { static BUSY: AtomicBool = AtomicBool::new(false); if BUSY.swap(true, SeqCst) { return Ok(Value::Null); } let r = nap(); BUSY.store(false, SeqCst); r }
 fn nap() -> Result<Value, String> {
     let (l, on) = ways(&text(WAYS)); let mut s = load(); let Some(way) = pick(&s, &l, &on) else { return Err("dark".into()) }; if way != on { let _ = fs::write(WAYS, &way); } tell(Some(&way)); if careful(&s) { let _ = fs::write(ASYNC, "0"); }
-    keys(!shut()); let light: Vec<_> = fs::read_dir("/sys/class/backlight").into_iter().flatten().flatten().map(|e| e.path().join("brightness")).map(|p| (text(&p), p)).collect(); let was = count();
+    keys(!shut()); let light: Vec<_> = fs::read_dir("/sys/class/backlight").into_iter().flatten().flatten().map(|e| e.path().join("brightness")).map(|p| (text(&p), p)).collect(); let (was, since, full) = (count(), hours(), battery());
     let keep = !device::live(); if keep { s["asleep"] = json!({ "way": way, "battery": battery(), "boot": boot() }); save(&s); }
     let asked = std::process::Command::new("loginctl").arg("suspend").stdin(std::process::Stdio::null()).output(); // (it says no while it is at it already: behind its back the computer would sleep once more as soon as it is awake)
     if asked.as_ref().is_ok_and(|o| String::from_utf8_lossy(&o.stderr).contains("in progress")) { log("sleep: that is under way already"); } else if !asked.is_ok_and(|o| o.status.success()) { fs::write("/sys/power/state", "mem\n").map_err(|e| { if keep { seen(); } e.to_string() })?; }
     // (this clock may stand still meanwhile, or go on)
     let t = std::time::Instant::now(); while count() == was && t.elapsed() < Duration::from_secs(25) { std::thread::sleep(Duration::from_millis(100)); } std::thread::sleep(Duration::from_millis(300)); let is = count();
-    for (v, p) in light { if v != "0" && text(&p) != v { let _ = fs::write(&p, v); } } let ok = is.0 > was.0; log(&format!("sleep: {way}, {}", if ok { "awake again" } else { "it did not sleep" })); if keep && !ok { seen(); } Ok(Value::Null)
+    for (v, p) in light { if v != "0" && text(&p) != v { let _ = fs::write(&p, v); } } let ok = is.0 > was.0; let (h, now) = (hours() - since, battery()); log(&format!("sleep: {way}, {}", if ok { format!("awake again {}", told(h, full, now, deepest())) } else { "it did not sleep".into() })); if keep && !ok { seen(); } Ok(if ok { json!({ "hours": h, "was": full, "now": now }) } else { Value::Null })
 }
 
 #[cfg(test)]
@@ -105,6 +114,7 @@ mod tests {
         // a trial that stood still is no reason not to sleep: it is only said where it was
         s = json!({ "asleep": { "way": "s2idle", "boot": "a", "battery": 0.8, "test": "devices" } }); assert!(judge(&mut s, "b", Some(0.8)) && bad(&s).is_empty() && s["asleep"].is_null());
     }
+    #[test] fn what_it_cost() { assert_eq!(told(8.0, Some(0.8), Some(0.4), Some(2880.0)), "after 480 min, battery 80 % -> 40 % (5.0 % an hour), in the deepest state for 10 % of it"); assert_eq!(told(0.1, None, None, None), "after 6 min"); assert_eq!(told(2.0, Some(0.5), Some(0.9), None), "after 120 min, battery 50 % -> 90 %"); }
     #[test] fn an_empty_battery_or_the_mains_are_no_fault_of_it() {
         let mut s = json!({}); after(&mut s, "deep", Some(0.8), Some(0.1)); after(&mut s, "deep", Some(0.1), Some(0.03)); after(&mut s, "deep", Some(0.5), None); assert!(bad(&s).is_empty()); after(&mut s, "deep", None, None); assert!(bad(&s).is_empty()); after(&mut s, "deep", None, None); assert_eq!(bad(&s), ["deep"]);
         // the system itself only started anew: it is still the same sleep

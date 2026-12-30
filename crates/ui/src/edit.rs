@@ -47,7 +47,7 @@ impl Edit {
         Edit { s: s.into(), at: s.len() * (!many) as usize, from: s.len() * (!many) as usize, undo: vec![], redo: vec![], typing: false, lines: vec![], lang: lang.into(), many, scroll: Motion::new([0.0; 2]).with(Spring::new(0.2, 1.0)).eps(0.1), caret: Motion::new([0.0; 3]).with(Spring::new(0.13, 0.9)).eps(0.1), blink: 0.0, goal: None, told: vec![], changed: false, quiet: 0.0, sent: false, st: Style::new(14.0, 400), width: 0.0, height: 0.0, go: 0, hint: None, near: vec![] }
     }
     /// The app says what the text is.
-    pub fn set(&mut self, s: &str) { if s == self.s { self.told.clear(); return; } if self.told.iter().any(|t| t == s) { return; } self.told.clear(); self.s = s.into(); let n = if self.many { self.at.min(s.len()) } else { s.len() }; let n = self.fix(n); self.at = n; self.from = n; self.undo.clear(); self.redo.clear(); self.lines.clear(); }
+    pub fn set(&mut self, s: &str) { if s == self.s { self.told.clear(); return; } if self.told.iter().any(|t| t == s) { return; } self.told.clear(); self.hint = None; self.s = s.into(); let n = if self.many { self.at.min(s.len()) } else { s.len() }; let n = self.fix(n); self.at = n; self.from = n; self.undo.clear(); self.redo.clear(); self.lines.clear(); }
     fn fix(&self, mut n: usize) -> usize { n = n.min(self.s.len()); while !self.s.is_char_boundary(n) { n -= 1; } n }
     pub fn sel(&self) -> (usize, usize) { (self.at.min(self.from), self.at.max(self.from)) }
     pub fn has_sel(&self) -> bool { self.at != self.from }
@@ -90,9 +90,9 @@ impl Edit {
     }
     fn cut_to(&mut self, to: usize) { if self.has_sel() { self.insert(""); return; } if to == self.at { return; } self.keep(false); let (a, b) = (to.min(self.at), to.max(self.at)); self.s.replace_range(a..b, ""); self.at = a; self.from = a; self.touch(); }
     pub fn go_to(&mut self, to: usize, keep: bool) { self.hint = None; self.at = self.fix(to); if !keep { self.from = self.at; } self.blink = 0.0; self.typing = false; }
-    pub fn all(&mut self) { self.from = 0; self.at = self.s.len(); self.blink = 0.0; }
-    pub fn word(&mut self, at: usize) { let c = self.s[at..].chars().next(); if c.is_some_and(wordy) { self.from = if self.s[..at].chars().next_back().is_some_and(wordy) { word_prev(&self.s, at) } else { at }; self.at = word_next(&self.s, at); } else { self.from = at; self.at = next(&self.s, at); } }
-    pub fn line(&mut self, at: usize) { self.from = self.s[..at].rfind('\n').map_or(0, |n| n + 1); self.at = self.s[at..].find('\n').map_or(self.s.len(), |n| at + n + 1); }
+    pub fn all(&mut self) { self.hint = None; self.from = 0; self.at = self.s.len(); self.blink = 0.0; }
+    pub fn word(&mut self, at: usize) { self.hint = None; let c = self.s[at..].chars().next(); if c.is_some_and(wordy) { self.from = if self.s[..at].chars().next_back().is_some_and(wordy) { word_prev(&self.s, at) } else { at }; self.at = word_next(&self.s, at); } else { self.from = at; self.at = next(&self.s, at); } }
+    pub fn line(&mut self, at: usize) { self.hint = None; self.from = self.s[..at].rfind('\n').map_or(0, |n| n + 1); self.at = self.s[at..].find('\n').map_or(self.s.len(), |n| at + n + 1); }
     fn indent(&self) -> String { let a = self.s[..self.at].rfind('\n').map_or(0, |n| n + 1); self.s[a..self.at].chars().take_while(|c| *c == ' ' || *c == '\t').collect() }
     /// One key. true: it was for us.
     pub fn key(&mut self, k: &crate::Key) -> bool {
@@ -115,7 +115,7 @@ impl Edit {
     }
     /// Write what was chosen, with its brackets.
     pub fn take_hint(&mut self) {
-        let Some(h) = self.hint.take() else { return }; let n = &h.list[h.sel]; let rest = &n.form[n.name.len().min(n.form.len())..]; let after = self.s[self.at..].starts_with('('); let line = self.s[self.at..].split('\n').next().unwrap_or("").trim().is_empty();
+        let Some(h) = self.hint.take().filter(|h| h.from <= self.at && self.s.is_char_boundary(h.from)) else { return }; let n = &h.list[h.sel]; let rest = &n.form[n.name.len().min(n.form.len())..]; let after = self.s[self.at..].starts_with('('); let line = self.s[self.at..].split('\n').next().unwrap_or("").trim().is_empty();
         let (put, back) = if rest.is_empty() || !n.form.starts_with(&n.name) || after { (n.name.clone(), 0) } else if rest == "." { (n.form.clone(), 0) } else if rest.starts_with(" {") { if rest.contains("it") { (format!("{} {{ it }}", n.name), 2) } else { (format!("{} {{  }}", n.name), 2) } }
             else if rest.starts_with("()") { (format!("{}(){}", n.name, if rest.contains('{') && line { " {  }" } else { "" }), if rest.contains('{') && line { 2 } else { 0 }) } else if rest.starts_with('(') { if rest.contains('{') && line { (format!("{}() {{  }}", n.name), 6) } else { (format!("{}()", n.name), 1) } } else { (format!("{} ", n.name), 0) };
         self.keep(false); self.s.replace_range(h.from..self.at, &put); self.at = h.from + put.len() - back; self.from = self.at; self.touch();
@@ -189,6 +189,7 @@ fn unused(_: Part) {}
 mod tests {
     use super::*;
     fn write(e: &mut Edit, s: &str) { for c in s.chars() { let k = if c == '\n' { crate::Key { name: "enter".into(), ..Default::default() } } else { crate::Key { name: c.to_string(), text: c.to_string(), ..Default::default() } }; e.key(&k); } }
+    #[test] fn what_was_proposed_goes_with_the_text() { let mut e = Edit::new("window \n", true, "lyra"); e.go_to(8, false); write(&mut e, "win"); assert!(e.hint.is_some()); e.set("è"); assert!(e.hint.is_none()); write(&mut e, "\n"); let mut e = Edit::new("window \n", true, "lyra"); e.go_to(8, false); write(&mut e, "win"); e.word(0); write(&mut e, "\n"); assert!(!e.s.starts_with("window")); }
     #[test] fn a_few_letters_stand_for_more() {
         habits(Habits { list: vec![("omw".into(), "On my way!".into()), ("(c)".into(), "©".into()), ("...".into(), "…".into()), ("mw".into(), "no".into())], dots: true, caps: true });
         let mut e = Edit::new("", true, ""); write(&mut e, "omw, (c) astra. a  b"); assert_eq!(e.s, "On my way!, © astra. A. B"); let mut e = Edit::new("", true, ""); write(&mut e, "tomw omwx omw\nciao"); assert_eq!(e.s, "Tomw omwx On my way!\nCiao"); let mut e = Edit::new("", true, ""); write(&mut e, "so... e"); assert_eq!(e.s, "So… e");

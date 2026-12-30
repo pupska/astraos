@@ -49,6 +49,7 @@ Check the internet connection and try again in Settings › General › Drivers.
 Choose what to share with this computer: notifications, calls, photos. = Elige qué compartir con esta computadora: notificaciones, llamadas, fotos.
 Computer = Computadora
 Computer ID = ID de la computadora
+Connect the charger. The computer turns off in a minute. = Conecta el cargador. La computadora se apagará en un minuto.
 Controls this computer: pointer and keyboard are on the phone. = Controla esta computadora: el puntero y el teclado están en el teléfono.
 Copied items are available on your other computers and your phone. Only your devices can read them. = Lo que copias está disponible en tus otras computadoras y en el teléfono. Solo tus dispositivos pueden leerlo.
 Could not connect. Try again, or move closer to the router. = No se pudo conectar. Inténtalo de nuevo o acércate al router.
@@ -277,4 +278,5 @@ Your settings could not be kept = No se pudieron conservar tu configuración
 {} added {} = {} ha agregado a {}
 {} controls this computer = {} controla esta computadora
 {} events were added = Se han agregado {} eventos
+{}% an hour. Shut the computer down for long breaks. = {}% por hora. Apaga la computadora en las pausas largas.
 “{}” could not be opened = No se pudo abrir «{}»

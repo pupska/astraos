@@ -1,8 +1,9 @@
 //! SysBoard, the desktop of astraOS.
 pub use tongue as lang;
 mod agenda; mod apps; mod ask; mod bar; mod board; mod brain; mod bt; mod chat; mod chores; mod clients; mod conf; mod context; mod control; mod desk; mod dock; mod drivers; mod due; mod eyes; mod finger; mod fold; #[cfg_attr(not(target_os = "linux"), allow(dead_code))] mod frame; #[cfg_attr(not(target_os = "linux"), allow(dead_code))] mod goods; mod hand; mod hdr; mod hello; mod host; mod input; mod keymap; mod kin; mod link; mod near; mod petal; mod lock; mod menu; mod miria; mod models; mod music; mod notes; mod off; mod pad; mod pane; mod parts; mod places; mod portal; mod rest; mod saver; mod script; mod rescue;
-mod setup; mod signin; mod shot; mod talk; mod sky; mod sound; mod stand; mod stay; mod reel; mod pick; mod signs; mod usage; mod dictate; mod spot; mod voice; mod widgets; mod win; mod pen; mod speak; mod writer;
+mod low; mod setup; mod signin; mod shot; mod talk; mod sky; mod sound; mod stand; mod stay; mod reel; mod pick; mod signs; mod usage; mod dictate; mod spot; mod voice; mod widgets; mod win; mod pen; mod speak; mod writer;
 #[cfg(target_os = "linux")] mod egl;
+#[cfg(target_os = "linux")] mod guard;
 #[cfg(target_os = "linux")] mod linux;
 #[cfg(target_os = "linux")] mod way;
 #[cfg(target_os = "linux")] mod xw;

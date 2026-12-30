@@ -34,7 +34,7 @@ pub fn to_sleep() -> Option<impl FnOnce() + Send + 'static> {
     use std::sync::atomic::{AtomicU64, Ordering::SeqCst}; static N: AtomicU64 = AtomicU64::new(0); let n = N.fetch_add(1, SeqCst) + 1; if SLEEPY.compare_exchange(0, n, SeqCst, SeqCst).is_err() { return None; } let had = naps_had();
     Some(move || {
         std::thread::sleep(Duration::from_millis(700)); if SLEEPY.load(SeqCst) != n || naps_had() != had { return; } let r = root("power", "sleep".into()); let _ = SLEEPY.compare_exchange(n, 0, SeqCst, SeqCst);
-        match r { Err(e) if e == "dark" => { DARK.store(true, std::sync::atomic::Ordering::Relaxed); crate::wake(); } Err(e) => crate::log(&format!("sleep: {e}")), _ => {} }
+        match r { Err(e) if e == "dark" => { DARK.store(true, std::sync::atomic::Ordering::Relaxed); crate::wake(); } Err(e) => crate::log(&format!("sleep: {e}")), Ok(v) => crate::low::slept(&v) }
     })
 }
 /// Is something under way that an app has asked the administrator for? Then the computer does not go to sleep by itself.
@@ -63,6 +63,8 @@ pub fn demo_card(d: &str) -> Option<Value> { let k = std::env::var("ASTRA_DEMO_C
 pub static NOW: Mutex<Value> = Mutex::new(Value::Null);
 /// This computer does not wake up again: instead of sleeping it only turns the screen off.
 pub static DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The screen is dark: nobody sees how loud it is or which networks there are, so they are not asked for.
+pub static DIM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn root(what: &str, with: Value) -> Result<Value, String> { root_with(what, with, &mut |_| {}) }
 /// The same for what takes a while: `now` hears how far it is.
 pub fn root_with(what: &str, with: Value, now: &mut dyn FnMut(Value)) -> Result<Value, String> {
@@ -75,7 +77,9 @@ impl Host {
     pub fn new(demo: bool) -> Host {
         let (tx, back) = channel(); let (poke, poked) = channel();
         if !demo { crate::bt::tell(tx.clone()); } let sys = if demo { demo_sys() } else { first() }; let shared = Arc::new(Mutex::new(sys.clone()));
-        if !demo { let s = shared.clone(); std::thread::spawn(move || { let mut n = 0u32; loop { let mut v = s.lock().unwrap().clone(); look(&mut v, n % 4 == 0); if n == 0 { v.gpu = cards(); } { let mut g = s.lock().unwrap(); v.joining = g.joining.clone(); *g = v; } n += 1; let _ = poked.recv_timeout(Duration::from_millis(2500)); while poked.try_recv().is_ok() {} } }); }
+        if !demo { let s = shared.clone(); std::thread::spawn(move || { let mut n = 0u32; loop { let mut v = s.lock().unwrap().clone(); let dim = n > 0 && DIM.load(std::sync::atomic::Ordering::Relaxed); if dim { power_look(&mut v); } else { look(&mut v, n % 4 == 0); } if n == 0 { v.gpu = cards(); } { let mut g = s.lock().unwrap(); v.joining = g.joining.clone(); v.saver = g.saver; *g = v; } if !dim { n += 1; } let _ = poked.recv_timeout(Duration::from_millis(if dim { 15_000 } else { 2500 })); while poked.try_recv().is_ok() {} } }); }
+        // (whether it saves power is known by the service, which may have to start first)
+        if !demo { let s = shared.clone(); std::thread::spawn(move || for _ in 0..20 { if let Ok(Value::Bool(on)) = root("saver.look", Value::Null) { s.lock().unwrap().saver = on; crate::wake(); return; } std::thread::sleep(Duration::from_secs(3)); }); }
         Host { sys, shared, back, tx, demo, poke, busy: false }
     }
     /// Look now, not only in a while.
@@ -92,7 +96,7 @@ impl Host {
     pub fn light(&mut self, v: f32) { self.change(|s| s.light = v, move || { let _ = root("light", json!(v)); }); }
     pub fn wifi(&mut self, on: bool) { self.change(|s| { s.wifi = on; if !on { s.net.clear(); s.nets.clear(); } }, move || { ok("nmcli", &["radio", "wifi", if on { "on" } else { "off" }]); }); }
     pub fn bluetooth(&mut self, on: bool) { self.change(|s| s.bt = on, move || { crate::bt::power(on); }); }
-    pub fn saver(&mut self, on: bool) { self.change(|s| s.saver = on, move || { let _ = root("saver", json!(on)); }); }
+    pub fn saver(&mut self, on: bool) { self.change(|s| s.saver = on, { let s = self.shared.clone(); move || if let Err(e) = root("saver", json!(on)) { crate::log(&format!("low power: {e}")); s.lock().unwrap().saver = !on; } }); }
     pub fn join(&mut self, net: String, pass: Option<String>, to: (u64, u32)) {
         self.sys.joining = net.clone(); self.shared.lock().unwrap().joining = net.clone(); let (tx, sh, p, demo) = (self.tx.clone(), self.shared.clone(), self.poke.clone(), self.demo);
         self.job(move || {
@@ -150,11 +154,15 @@ fn addressed(n: &str) -> bool {
 /// Look at everything that can change by itself.
 /// Is someone looking at the networks? 1: at the list, 2: in the setup, where one is needed.
 pub static SEEK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-fn look(s: &mut Sys, slow: bool) {
+/// The battery, and whether the computer is in the mains.
+fn power_look(s: &mut Sys) {
     let num = |p: String| read(&p).parse::<f64>().ok();
     let (mut bat, mut chg) = (None, false);
     for e in std::fs::read_dir("/sys/class/power_supply").into_iter().flatten().flatten() { let p = e.path().display().to_string(); match read(&format!("{p}/type")).as_str() { "Battery" if read(&format!("{p}/scope")) != "Device" => { if let Some(c) = num(format!("{p}/capacity")) { bat = Some(c as f32 / 100.0); let st = read(&format!("{p}/status")); chg |= st == "Charging" || st == "Full"; let (e, w) = (num(format!("{p}/energy_now")).or(num(format!("{p}/charge_now"))), num(format!("{p}/power_now")).or(num(format!("{p}/current_now")))); if let (Some(e), Some(w), Some(f)) = (e, w, num(format!("{p}/energy_full")).or(num(format!("{p}/charge_full")))) { let h = if st == "Charging" { (f - e) / w.max(1.0) } else { e / w.max(1.0) }; s.left = if w > 1000.0 && h < 48.0 { format!("{}:{:02}", h as u32, (h.fract() * 60.0) as u32) } else { String::new() }; } } } "Mains" => chg |= read(&format!("{p}/online")) == "1", _ => {} } }
     s.battery = bat; s.charging = chg;
+}
+fn look(s: &mut Sys, slow: bool) {
+    let num = |p: String| read(&p).parse::<f64>().ok(); power_look(s);
     let v = run("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]); if let Some(q) = v.split_whitespace().nth(1).and_then(|q| q.parse().ok()) { s.volume = q; s.mute = v.contains("MUTED"); }
     s.light_there = false; for e in std::fs::read_dir("/sys/class/backlight").into_iter().flatten().flatten() { let p = e.path().display().to_string(); if let (Some(a), Some(m)) = (num(format!("{p}/brightness")), num(format!("{p}/max_brightness"))) { s.light = (a / m.max(1.0)) as f32; s.light_there = true; } }
     s.wifi_there |= names(NET).iter().any(|n| air(n)); (s.port, s.cable, s.plug) = wires(NET.as_ref(), addressed);

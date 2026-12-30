@@ -10,6 +10,7 @@ pub const UPDATE: u32 = 0x7a01;
 pub const DRIVER: u32 = 0x7a02;
 pub const READY: u32 = 0x7a03;
 pub const FAULT: u32 = 0x7a04;
+pub const SLEEP: u32 = 0x7a05;
 /// (and this, and more: the announcements)
 pub const WORD: u32 = 0x7b00;
 #[derive(Default)]
@@ -35,6 +36,6 @@ impl Board {
         // (it may have been installed meanwhile)
         if std::fs::read_to_string("/etc/os-release").is_ok_and(|t| t.lines().any(|l| l.strip_prefix("VERSION_ID=").is_some_and(|v| v.trim_matches('"') == new))) { self.chores.told = new; return; } self.chores.told = new.clone(); self.offer("arrows-clockwise.fill", &tf("astraOS {} is ready", &new), &t("This takes a few minutes. You can keep working."), &t("Show"), UPDATE); }
     /// A button of one of our own notes. true: that was one of these.
-    pub fn chore_do(&mut self, a: u32) -> bool { match a { UPDATE => self.start_with("settings", "page:update"), DRIVER => self.start_with("market", "pack:nvidia"), READY => { self.special("ask_power", &"restart".into()); } FAULT => self.start_with("settings", "page:drivers"), a if a > WORD && (a - WORD) as usize <= self.link.ways.len() => { let u = self.link.ways[(a - WORD) as usize - 1].clone(); if !u.is_empty() { self.start_with("browser", &u); } } _ => return false } true }
+    pub fn chore_do(&mut self, a: u32) -> bool { match a { UPDATE => self.start_with("settings", "page:update"), DRIVER => self.start_with("market", "pack:nvidia"), READY => { self.special("ask_power", &"restart".into()); } FAULT => self.start_with("settings", "page:drivers"), SLEEP => self.start_with("settings", "page:battery"), a if a > WORD && (a - WORD) as usize <= self.link.ways.len() => { let u = self.link.ways[(a - WORD) as usize - 1].clone(); if !u.is_empty() { self.start_with("browser", &u); } } _ => return false } true }
     #[allow(dead_code)] pub fn chore_test(&mut self) { self.update_is(json!({ "version": "27.1" })); }
 }

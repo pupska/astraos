@@ -1,0 +1,6 @@
+[Service]
+Description=How much power the processor may use
+After=dbus
+StateDirectory=power-profiles-daemon
+Exec=/usr/libexec/power-profiles-daemon
+Restart=always
